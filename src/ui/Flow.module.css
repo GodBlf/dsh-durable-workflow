@@ -1,0 +1,230 @@
+.canvas {
+  --grid: color-mix(in srgb, var(--dw-accent) 3%, var(--dw-bg));
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  width: 100%;
+  height: 100%;
+  min-height: 220px;
+  color: var(--dw-ink);
+  background: var(--grid);
+  --xy-background-color: transparent;
+  --xy-attribution-background-color: transparent;
+}
+.canvas[data-full='true'] {
+  position: fixed;
+  inset: 0;
+  z-index: 10000;
+  background: var(--grid);
+}
+.graph {
+  flex: 1;
+  min-height: 0;
+  position: relative;
+  background: radial-gradient(ellipse, color-mix(in srgb, var(--dw-accent) 5%, transparent), transparent 75%);
+}
+.canvas .controls {
+  display: flex;
+  align-items: center;
+  position: absolute;
+  bottom: 15px;
+  left: 16px;
+  z-index: 5;
+  background: var(--dw-card);
+  color: var(--dw-ink);
+  gap: 1px;
+  border: 1px solid var(--dw-line);
+  border-radius: 10px;
+  padding: 3px;
+  box-shadow:
+    0 1px 3px #0f173210,
+    0 3px 14px #0f173207;
+}
+.canvas .controls button {
+  cursor: pointer;
+  display: grid;
+  place-items: center;
+  width: 30px;
+  height: 30px;
+  background: none;
+  border: none;
+  border-radius: 6px;
+  color: inherit;
+  padding: 0;
+}
+.controls svg {
+  width: 16px;
+  height: 16px;
+}
+.controls output {
+  text-align: center;
+  min-width: 40px;
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+}
+.canvas .controls button:hover {
+  color: var(--dw-accent);
+  background: var(--dw-soft);
+}
+.canvas .node {
+  pointer-events: auto;
+  width: 100%;
+  height: 100%;
+  display: grid;
+  gap: 9px 4px;
+  grid-template-columns: 1fr auto;
+  grid-template-rows: 1fr auto;
+  align-items: center;
+  box-sizing: border-box;
+  padding: 14px 16px;
+  text-align: left;
+  border: 1px solid color-mix(in srgb, var(--dw-muted) 15%, var(--dw-line));
+  border-radius: 15px;
+  background: var(--dw-card);
+  color: var(--dw-ink);
+  font: inherit;
+  cursor: pointer;
+  box-shadow:
+    0 5px 15px #11183908,
+    0 2px 4px #11183909;
+  transition:
+    box-shadow 0.16s,
+    border-color 0.16s;
+}
+.node b {
+  font-size: 16px;
+  line-height: 1.35;
+  font-weight: 650;
+  grid-column: 1 / -1;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.node:has(.gate) b {
+  grid-column: 1;
+}
+.gate {
+  color: var(--dw-amber);
+  justify-self: end;
+}
+.status {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  font-size: 13px;
+  line-height: 20px;
+  font-weight: 550;
+  grid-row: 2;
+}
+.node small {
+  font-size: 12px;
+  color: var(--dw-muted);
+  font-variant-numeric: tabular-nums;
+}
+.canvas .node[data-state='running'] {
+  border-color: var(--dw-accent);
+}
+.canvas .node[data-state='review'],
+.canvas .node[data-state='uncertain'] {
+  border-color: var(--dw-amber);
+}
+.canvas .node[data-state='failed'] {
+  border-color: var(--dw-red);
+}
+.canvas .node:hover {
+  border-color: color-mix(in srgb, var(--dw-accent) 55%, var(--dw-line));
+  box-shadow: 0 4px 18px #4136a51a;
+}
+.canvas .node[aria-pressed='true'] {
+  border-color: var(--dw-accent);
+  box-shadow:
+    0 0 0 1px var(--dw-accent),
+    0 0 0 5px color-mix(in srgb, var(--dw-accent) 14%, transparent),
+    0 4px 18px #4136a51a;
+}
+.canvas .handle {
+  width: 9px;
+  height: 9px;
+  border: 2px solid var(--dw-card);
+  background: var(--dw-accent);
+  pointer-events: none;
+}
+.canvas .moving path:first-child {
+  stroke-dasharray: 7 5;
+  animation: line 1s linear infinite;
+}
+.spin {
+  animation: spinning 1.6s linear infinite;
+}
+@keyframes line {
+  to {
+    stroke-dashoffset: -24;
+  }
+}
+@keyframes spinning {
+  to {
+    transform: rotate(360deg);
+  }
+}
+.presentation,
+.focus {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex-wrap: wrap;
+  gap: 8px 22px;
+  padding: 18px;
+  font-size: clamp(15px, 1.45vw, 25px);
+  overflow-wrap: anywhere;
+}
+.presentation {
+  font-size: clamp(16px, 2vw, 32px);
+}
+.presentation span,
+.focus span {
+  font-size: 0.83em;
+  color: var(--dw-accent);
+}
+.focus {
+  border-top: 1px solid var(--dw-line);
+  background: var(--dw-card);
+}
+@media (prefers-reduced-motion: reduce) {
+  .canvas .node {
+    transition: none;
+  }
+  .canvas .moving path:first-child,
+  .spin {
+    animation: none;
+  }
+}
+.status span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.canvas[data-compact='true'] .node {
+  padding: 11px 12px;
+  gap: 3px;
+  grid-template-rows: 1fr auto auto;
+}
+.canvas[data-compact='true'] .node b {
+  font-size: 17px;
+  line-height: 1.25;
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+.canvas[data-compact='true'] .status {
+  grid-column: 1 / -1;
+  font-size: 14px;
+  gap: 4px;
+}
+.canvas[data-compact='true'] .node small {
+  grid-row: 3;
+  font-size: 13px;
+}

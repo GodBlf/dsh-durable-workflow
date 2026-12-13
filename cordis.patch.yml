@@ -1,0 +1,3 @@
+- insert:
+    - id: durable-workflow
+      name: dsh-durable-workflow
