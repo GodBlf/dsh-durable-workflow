@@ -36,9 +36,30 @@ import {
 import { demo, templates } from '../templates'
 import css from './App.module.css'
 
-const Editor = lazy(() => import('./Editor').then((m) => ({ default: m.Editor })))
-const RunView = lazy(() => import('./RunView').then((m) => ({ default: m.RunView })))
-const Artifact = lazy(() => import('./Artifact').then((m) => ({ default: m.Artifact })))
+// dsh fetches sibling client chunks via its module loader. The offline preview
+// and component tests use the ordinary imports and need no host connection.
+declare const __loadPanel: undefined | (<T>(file: string) => Promise<T>)
+const Editor = lazy(async () => {
+  const module =
+    typeof __loadPanel === 'function'
+      ? await __loadPanel<typeof import('./Editor')>('./client.editor.js')
+      : await import('./Editor')
+  return { default: module.Editor }
+})
+const RunView = lazy(async () => {
+  const module =
+    typeof __loadPanel === 'function'
+      ? await __loadPanel<typeof import('./RunView')>('./client.runview.js')
+      : await import('./RunView')
+  return { default: module.RunView }
+})
+const Artifact = lazy(async () => {
+  const module =
+    typeof __loadPanel === 'function'
+      ? await __loadPanel<typeof import('./Artifact')>('./client.artifact.js')
+      : await import('./Artifact')
+  return { default: module.Artifact }
+})
 type Page = 'home' | 'library' | 'editor' | 'run' | 'artifact'
 type Props = UiProps & {
   gateway: Gateway
@@ -64,7 +85,9 @@ function pendingTasks(r: Run): { run: Run; state: Status; stage?: Stage }[] {
   if (r.status === 'pending' || r.status === 'paused')
     return [{ run: r, state: r.status as Status, stage: undefined }]
   return r.definition.stages
-    .filter((s) => ['review', 'uncertain', 'failed'].includes(r.progress[s.id].status))
+    .filter((s) =>
+      (r.needsRecovery ? ['uncertain'] : ['review', 'uncertain', 'failed']).includes(r.progress[s.id].status),
+    )
     .map((stage) => ({ run: r, state: r.progress[stage.id].status, stage }))
 }
 const attention = (r: Run) => pendingTasks(r).length > 0
@@ -193,9 +216,8 @@ export function App({ gateway, lang, dark, sessions, compose, preview }: Props) 
   }
   const setup = { lang, dark }
   const label = t('工作流', 'Workflows')
-  const tasks = runs
-    .flatMap(pendingTasks)
-    .sort((a, b) => Number(b.state === 'uncertain') - Number(a.state === 'uncertain'))
+  const priority = (state: Status) => (state === 'uncertain' ? 0 : state === 'review' ? 1 : 2)
+  const tasks = runs.flatMap(pendingTasks).sort((a, b) => priority(a.state) - priority(b.state))
   const rows = runs.filter(
     (r) => filter === 'all' || (filter === 'todo' ? attention(r) : r.status === filter),
   )

@@ -79,22 +79,45 @@ export function execution(ctx: Host): ExecutionServices {
     const { parent, engine } = await resolve(sessionId)
     signal.throwIfAborted()
     let handle: Handle
-    try {
-      handle = engine.start({
+    let callLimit = limits.calls
+    const start = () =>
+      engine.start({
         parent,
         script: stage.script,
         meta: { name: stage.id, description: stage.name },
         args,
-        maxTotalAgents: limits.calls,
+        maxTotalAgents: callLimit,
         signal,
       })
+    try {
+      handle = start()
     } catch (error) {
-      // The public engine rejects invalid requests synchronously before publishing a run.
-      return { status: 'failed', error: String(error) }
+      // PTC exposes its deployment ceiling only through this synchronous
+      // validation failure. No run was published. Never resubmit a live handle.
+      const match =
+        error instanceof Error && 'code' in error && error.code === 'INVALID_ARGUMENT'
+          ? /^workflow maxTotalAgents (\d+) exceeds the engine ceiling (\d+)$/.exec(error.message)
+          : null
+      const ceiling = Number(match?.[2])
+      if (
+        !match ||
+        Number(match[1]) !== callLimit ||
+        !Number.isSafeInteger(ceiling) ||
+        ceiling < 1 ||
+        ceiling >= callLimit
+      )
+        return { status: 'failed', error: String(error) }
+      callLimit = ceiling
+      signal.throwIfAborted()
+      try {
+        handle = start()
+      } catch (error) {
+        return { status: 'failed', error: String(error) }
+      }
     }
     try {
       logs.set(handle.id, log)
-      started(handle.id)
+      started(handle.id, callLimit)
       const result = await handle.result
       if (result.stopReason === 'completed' && result.value != null)
         return { status: 'completed', output: result.value }

@@ -1,3 +1,4 @@
+import { labels } from '../events'
 import * as z from 'zod/mini'
 import { defaults } from '../model'
 
@@ -52,6 +53,7 @@ const attempt = z.object({
   decision: z.optional(z.enum(['approved', 'rejected'])),
   decidedAt: z.optional(z.number()),
   engineId: z.optional(text),
+  callLimit: z.optional(z.int()),
 })
 const run = z.object({
   id: text,
@@ -62,9 +64,18 @@ const run = z.object({
   createdAt: z.number(),
   updatedAt: z.number(),
   progress: z.record(text, z.object({ status, attempts: z.array(attempt), reused: z.optional(z.boolean()) })),
-  events: z.array(z.object({ at: z.number(), message: text, stage: z.optional(text) })),
+  events: z.array(
+    z.object({
+      at: z.number(),
+      message: text,
+      stage: z.optional(text),
+      kind: z.optional(z.enum(Object.keys(labels))),
+      number: z.optional(z.int()),
+    }),
+  ),
   reason: z.optional(text),
   jobId: z.optional(text),
+  needsRecovery: z.optional(z.boolean()),
 })
 
 export const domainSpec = {

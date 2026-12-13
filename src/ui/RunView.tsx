@@ -1,3 +1,5 @@
+import { eventText, labels } from '../events'
+import { artifactVersions } from '../model'
 import { useState } from 'react'
 import {
   ArrowLeft,
@@ -36,26 +38,8 @@ const date = (at: number, lang: Lang) =>
   })
 
 // Persisted events contain host messages alongside arbitrary engine output.
-const messages = new Map([
-  ['等待执行确认', 'Awaiting execution confirmation'],
-  ['已确认执行', 'Execution confirmed'],
-  ['派发阶段', 'Dispatched attempt'],
-  ['保存检查点', 'Saved checkpoint'],
-  ['等待人工审核', 'Awaiting human review'],
-  ['审核通过', 'Review approved'],
-  ['驳回并请求修改', 'Revision requested'],
-  ['已知失败，自动重试', 'Known failure, automatic retry'],
-  ['用户核查后允许再次执行', 'Retry authorized after verification'],
-  ['用户请求重试', 'Retry requested'],
-  ['复用检查点', 'Checkpoint reused'],
-  ['恢复原运行', 'Run resumed'],
-  ['宿主已重启，请恢复原运行', 'The host restarted. Resume the original run to continue.'],
-  [
-    '派发后缺少可靠结果，请核查外部操作，重试可能导致重复执行',
-    'No reliable result after dispatch. Verify external operations before retrying to avoid duplicates.',
-  ],
-  ['已取消，已发生的外部操作无法撤销', 'Run cancelled. External operations cannot be undone.'],
-])
+// Earlier snapshots only contain the display text.
+const messages = new Map<string, string>(Object.values(labels).map(({ zh, en }) => [zh, en]))
 function localMessage(message: string, lang: Lang) {
   if (lang === 'zh') return message
   const key = message.replace(/ #\d+$/, '')
@@ -98,7 +82,7 @@ function Timeline({ run, lang, select }: Pick<Props, 'run' | 'lang'> & { select:
         {run.events
           .slice()
           .reverse()
-          .map(({ at, message, stage }, i) => (
+          .map(({ at, message, stage, kind, number }, i) => (
             <li key={run.events.length - i}>
               <time>{date(at, lang)}</time>
               {stage && (
@@ -106,7 +90,7 @@ function Timeline({ run, lang, select }: Pick<Props, 'run' | 'lang'> & { select:
                   {run.definition.stages.find((s) => s.id === stage)?.name ?? stage}
                 </button>
               )}
-              <div title={message}>{localMessage(message, lang)}</div>
+              <div title={message}>{kind ? eventText(kind, lang, number) : localMessage(message, lang)}</div>
             </li>
           ))}
       </ol>
@@ -139,7 +123,7 @@ function Recovery({ run, lang, select }: Pick<Props, 'run' | 'lang'> & { select:
           </h4>
           {items.map((stage) => {
             const blocked = stage.dependsOn.filter((id) => run.progress[id].status !== 'completed')
-            const versions = run.progress[stage.id].attempts.filter((a) => a.output !== undefined).length
+            const versions = artifactVersions(run.progress[stage.id].attempts).length
             return (
               <button type="button" key={stage.id} onClick={() => select(stage.id)}>
                 <b>{stage.name}</b>
@@ -177,14 +161,14 @@ function StageDetails({ run, stage, lang, offline, onArtifact, send, busy, selec
       run.progress[id].status === 'completed' ? run.progress[id].attempts.at(-1)?.output : undefined,
     ]),
   )
-  const versions = attempts.filter((a) => a.output !== undefined)
+  const versions = artifactVersions(attempts)
   const shown =
     attempt === latest
       ? stageState(stage, run)
       : attempt?.decision === 'rejected'
         ? 'rejected'
         : (attempt?.status ?? 'pending')
-  const review = status === 'review' && !offline && run.status !== 'paused'
+  const review = status === 'review' && !run.needsRecovery && !offline && run.status !== 'paused'
   const artifactLabel =
     attempt !== versions.at(-1)
       ? t('查看最新产物 V', 'View latest artifact V') + versions.length
@@ -236,6 +220,12 @@ function StageDetails({ run, stage, lang, offline, onArtifact, send, busy, selec
             {t('尝试', 'Attempt')} #{attempt.number}
           </b>
           <time>{date(attempt.startedAt, lang)}</time>
+          {attempt.callLimit && (
+            <div>
+              {t('实际调用范围', 'Effective call range')} · 0–{attempt.callLimit}
+              {attempt.callLimit < run.limits.calls && t('（宿主限制）', ' (host ceiling)')}
+            </div>
+          )}
           {attempt.engineId && (
             <div>
               {t('引擎运行', 'Engine run')} · {attempt.engineId}
@@ -269,7 +259,7 @@ function StageDetails({ run, stage, lang, offline, onArtifact, send, busy, selec
           )}
         </div>
       )}
-      {(status === 'failed' || status === 'uncertain') &&
+      {((!run.needsRecovery && status === 'failed') || status === 'uncertain') &&
         !offline &&
         run.status !== 'paused' &&
         attempt &&

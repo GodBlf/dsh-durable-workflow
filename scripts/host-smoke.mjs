@@ -1,3 +1,5 @@
+import { checkLayout, checkLimits } from './smoke/installed.mjs'
+import { checkTemplates } from './smoke/templates.mjs'
 import assert from 'node:assert/strict'
 import { expect } from '@playwright/test'
 import { install, rpc } from './smoke/host.mjs'
@@ -23,6 +25,7 @@ try {
   page = await app.start()
   await button('Continue').click()
   assert.deepEqual((await rpc(page)).runs, [])
+  await checkLayout(app)
   await button('Workflows').click()
   await button('New workflow').waitFor()
   await page.screenshot({ path: app.cwd + '/overview.png' })
@@ -105,6 +108,13 @@ try {
   await send({ type: 'cancel', runId: restartRequest.runId })
   console.log('T03', runId)
 
+  assert.deepEqual([...model.actions].sort(), ['cancel', 'request', 'resume', 'save', 'status'])
+  const lastResponse = page.getByText('LOCAL_OK', { exact: true })
+  const count = await lastResponse.count()
+  await chat('I approve the report in chat.', 1)
+  await expect.poll(() => lastResponse.count()).toBeGreaterThan(count)
+  assert.deepEqual((await read(runId)).progress, progress)
+  console.log('T09 chat and tool permissions cannot approve artifacts')
   const approve = (stage) =>
     send({ type: 'approve', runId, stage, attempt: 1, digest: progress[stage].attempts[0].digest })
   await approve('fixed')
@@ -174,6 +184,8 @@ try {
   await page.screenshot({ path: app.cwd + '/uncertain.png' })
   await button('Overview').click()
   await editorAndReader(page, app.cwd, sessionId, model)
+  page = await checkTemplates(app, page, model, sessionId)
+  await checkLimits(page, sessionId)
   await retryAndReview(app, page, model, sessionId)
 } catch (error) {
   if (page && !page.isClosed()) console.error((await page.locator('body').ariaSnapshot()).slice(-2000))

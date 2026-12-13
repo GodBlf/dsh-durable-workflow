@@ -202,7 +202,7 @@ const reviewed = {
 }
 function decision(run: Run) {
   const attempt = run.progress.article.attempts.at(-1)!
-  return { runId: run.id, stage: 'article', attempt: attempt.number, digest: attempt.digest }
+  return { runId: run.id, stage: 'article', attempt: attempt.number, digest: attempt.digest! }
 }
 
 test('review binds the exact artifact, rejects stale decisions and advances once on concurrent approval', async () => {
@@ -400,8 +400,9 @@ test('timeout requests cancellation and holds for reconciliation, then ignores a
   expect(interrupted.progress.collect.attempts[0].error).toContain('超时')
   expect(first.aborted).toBe(true)
   await gateway.send({ type: 'retry', runId, stage: 'collect', attempt: 1 })
-  await wait(gateway, runId, 'completed')
+  expect((await get(gateway, runId)).progress.collect.attempts).toHaveLength(1)
   finish()
+  await wait(gateway, runId, 'completed')
   await new Promise((resolve) => setImmediate(resolve))
   expect((await get(gateway, runId)).progress.collect.attempts.map((a) => a.output)).toEqual([undefined, 2])
   await gateway.close()
@@ -540,4 +541,110 @@ test('shutdown during the session check leaves a confirmed, undispatched run for
   expect(paused.status).toBe('paused')
   expect(paused.progress.collect.attempts).toHaveLength(0)
   await next.close()
+})
+
+test('a verified retry after restart validates stored siblings, checks the original session and records reuse', async () => {
+  const disk = host()
+  const first = createRuntime(disk)
+  disk.execute = async ({ stage }) =>
+    stage.id === 'missing' ? new Promise(() => {}) : { status: 'completed', output: 'saved' }
+  const runId = await start(first, { ...reviewed, stages: [...reviewed.stages, stage('missing', 'seed')] })
+  await vi.waitFor(async () => expect((await get(first, runId)).progress.article.status).toBe('review'))
+  await first.close()
+  const load = disk.load
+  disk.execute = host().execute
+  disk.load = async () => {
+    const snapshot = await load()
+    snapshot.runs[0].progress.seed.attempts[0].output = 'changed'
+    return snapshot
+  }
+  const damaged = createRuntime(disk)
+  const retry = { type: 'retry', runId, stage: 'missing', attempt: 1 } as const
+  await expect(damaged.send({ type: 'approve', ...decision(await get(damaged, runId)) })).rejects.toThrow()
+  await expect(damaged.send(retry)).rejects.toThrow(/seed/)
+  await damaged.close()
+  disk.load = load
+  const next = createRuntime(disk)
+  disk.check = async () => {
+    throw Error('offline')
+  }
+  await expect(next.send(retry)).rejects.toThrow(/offline/)
+  disk.check = host().check
+  await next.send(retry)
+  const resumed = await wait(next, runId, 'review')
+  expect(resumed.progress.seed.reused).toBe(true)
+  expect(resumed.progress.missing.attempts).toHaveLength(2)
+  await next.close()
+})
+
+test('lost acknowledgements reconcile definition versions and global limits before confirming a run', async () => {
+  const disk = host()
+  const gateway = createRuntime(disk)
+  const { action, runId } = await request(gateway)
+  const put = disk.saveDefinition
+  disk.saveDefinition = async (d) => {
+    await put(d)
+    throw Error('lost response')
+  }
+  const save = { type: 'save', draft, id: action.id } as const
+  expect((await gateway.send(save)).definition?.version).toBe(2)
+  await expect(gateway.send({ type: 'confirm', runId })).rejects.toThrow(/过期/)
+  expect((await gateway.send(save)).definition?.version).toBe(3)
+  const configure = disk.saveLimits
+  disk.saveLimits = async (limits) => {
+    await configure(limits)
+    throw Error('lost response')
+  }
+  await gateway.send({ type: 'configure', limits: { ...defaults, workflows: 1 } })
+  expect((await gateway.read()).limits.workflows).toBe(1)
+  await gateway.close()
+})
+
+test('a definition with an unreadable write blocks stale confirmation until the next successful read', async () => {
+  const disk = host()
+  const gateway = createRuntime(disk)
+  const { action, runId } = await request(gateway)
+  const put = disk.saveDefinition,
+    load = disk.load
+  disk.saveDefinition = async (d) => {
+    await put(d)
+    throw Error('lost response')
+  }
+  disk.load = async () => {
+    throw Error('unreadable')
+  }
+  await expect(gateway.send({ type: 'save', draft, id: action.id })).rejects.toThrow()
+  await expect(gateway.send({ type: 'confirm', runId })).rejects.toThrow()
+  disk.load = load
+  await expect(gateway.send({ type: 'confirm', runId })).rejects.toThrow(/过期/)
+  expect((await gateway.read()).definitions).toHaveLength(2)
+  await gateway.close()
+})
+
+test('a timeout keeps its capacity until the engine actually returns', async () => {
+  const disk = host()
+  const gateway = createRuntime(disk)
+  const calls: string[] = []
+  let finish!: () => void
+  disk.execute = async ({ stage }) => {
+    calls.push(stage.id)
+    if (stage.id === 'first')
+      await new Promise<void>((resolve) => {
+        finish = resolve
+      })
+    return { status: 'completed', output: true }
+  }
+  await gateway.send({
+    type: 'configure',
+    limits: { ...defaults, parallel: 1, workflows: 1, timeoutMinutes: 0.0005 },
+  })
+  const id = await start(gateway, { ...draft, stages: [stage('first'), stage('second')] })
+  await vi.waitFor(async () => expect((await get(gateway, id)).progress.first.status).toBe('uncertain'))
+  const another = await start(gateway)
+  expect(calls).toEqual(['first'])
+  finish()
+  await wait(gateway, id, 'uncertain')
+  await wait(gateway, another, 'completed')
+  expect(calls).toEqual(['first', 'second', 'collect'])
+  await gateway.close()
 })

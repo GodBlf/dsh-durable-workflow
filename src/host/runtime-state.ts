@@ -1,3 +1,4 @@
+import { eventText, type EventKind } from '../events'
 import { createHash } from 'node:crypto'
 import { isDeepStrictEqual } from 'node:util'
 import type { Attempt, Run, Stage } from '../model'
@@ -5,7 +6,12 @@ import type { Outcome } from './ports'
 
 export const digest = (data: unknown) => createHash('sha256').update(JSON.stringify(data)).digest('hex')
 
-export function record(run: Run, message: string, stage?: string) {
+export function record(run: Run, kind: EventKind, stage?: string, number?: number) {
+  run.updatedAt = Date.now()
+  run.events.push({ at: run.updatedAt, stage, kind, number, message: eventText(kind, 'zh', number) })
+}
+
+function recordMessage(run: Run, message: string, stage?: string) {
   run.updatedAt = Date.now()
   run.events.push({ at: run.updatedAt, message, stage })
 }
@@ -39,15 +45,16 @@ export function pause(run: Run, reason: string) {
   if (['completed', 'cancelled', 'pending'].includes(run.status)) return
   run.status = 'paused'
   run.reason = reason
-  record(run, reason)
+  recordMessage(run, reason)
   for (const [id, progress] of Object.entries(run.progress)) {
     if (progress.status === 'running') {
       const attempt = progress.attempts.at(-1)!
       attempt.status = progress.status = 'uncertain'
       attempt.error = '派发后缺少可靠结果，请核查外部操作，重试可能导致重复执行'
-      record(run, attempt.error, id)
+      record(run, 'uncertain', id)
     }
     if (progress.status === 'uncertain') {
+      run.needsRecovery = true
       run.status = 'uncertain'
       run.reason = progress.attempts.at(-1)?.error
     }
@@ -75,7 +82,7 @@ export function begin(run: Run, stage: Stage) {
   progress.status = 'running'
   progress.attempts.push(attempt)
   run.status = 'running'
-  record(run, '派发阶段 #' + attempt.number, stage.id)
+  record(run, 'dispatched', stage.id, attempt.number)
   return attempt.number
 }
 
@@ -113,14 +120,14 @@ export function finish(run: Run, stage: Stage, attempt: Attempt, result: Outcome
   if (result.status === 'completed') {
     attempt.digest = digest(result.output)
     attempt.output = result.output
-    record(run, '保存检查点 #' + attempt.number, stage.id)
+    record(run, 'saved', stage.id, attempt.number)
     if (stage.approval) {
       attempt.status = 'review'
-      record(run, '等待人工审核', stage.id)
+      record(run, 'review', stage.id)
     }
   } else {
     attempt.error = result.error
-    record(run, result.error, stage.id)
+    recordMessage(run, result.error, stage.id)
   }
   const progress = run.progress[stage.id]
   progress.status = attempt.status
@@ -129,7 +136,7 @@ export function finish(run: Run, stage: Stage, attempt: Attempt, result: Outcome
     const failures = progress.attempts.length - lastBoundary - 1
     if (failures <= run.limits.retries) {
       progress.status = 'pending'
-      record(run, '已知失败，自动重试 #' + failures, stage.id)
+      record(run, 'automaticRetry', stage.id, failures)
     }
   }
   refresh(run)

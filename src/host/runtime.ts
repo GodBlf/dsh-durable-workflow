@@ -1,3 +1,4 @@
+import { eventText } from '../events'
 import { randomUUID } from 'node:crypto'
 import { isDeepStrictEqual } from 'node:util'
 import type { Action, Definition, Gateway, Run, Snapshot, Attempt, Stage } from '../model'
@@ -19,8 +20,11 @@ import {
 export function createRuntime(ports: Ports): Gateway & { close(): Promise<void> } {
   let state: Snapshot
   let closed = false
+  let metadataUnknown = false
+  // An abort signal requests shutdown. Its engine still occupies a slot until disposal.
+  const active = new Map<string, Map<string, AbortController>>()
   let tail = Promise.resolve()
-  const jobs = new Map<string, { end(run: Run): void; active: Map<string, AbortController> }>()
+  const jobs = new Map<string, { end(run: Run): void }>()
 
   // Only state transitions share this queue. Engine runs never hold the writer.
   function serial<T>(task: () => Promise<T>): Promise<T> {
@@ -39,6 +43,25 @@ export function createRuntime(ports: Ports): Gateway & { close(): Promise<void> 
       () => {},
     )
     return next
+  }
+
+  async function reloadMetadata() {
+    const snapshot = await ports.load()
+    state.definitions = snapshot.definitions
+    state.limits = snapshot.limits
+    metadataUnknown = false
+  }
+
+  async function writeMetadata(write: () => Promise<void>, matches: () => boolean, publish: () => void) {
+    try {
+      await write()
+    } catch (error) {
+      metadataUnknown = true
+      await reloadMetadata()
+      if (!matches()) throw error
+      return
+    }
+    publish()
   }
 
   function latest(id: string) {
@@ -101,7 +124,7 @@ export function createRuntime(ports: Ports): Gateway & { close(): Promise<void> 
     const job = jobs.get(run.id)
     if (!job) return
     jobs.delete(run.id)
-    for (const controller of job.active.values()) controller.abort()
+    for (const controller of active.get(run.id)?.values() ?? []) controller.abort()
     job.end(structuredClone(run))
   }
 
@@ -126,25 +149,30 @@ export function createRuntime(ports: Ports): Gateway & { close(): Promise<void> 
         await pump()
       }),
     )
-    jobs.set(run.id, { end, active: new Map() })
+    jobs.set(run.id, { end })
   }
 
   function launch(run: Run, stage: Stage, number: number) {
     const controller = new AbortController()
-    const job = jobs.get(run.id)!
-    job.active.set(stage.id, controller)
+    const slots = active.get(run.id) ?? new Map<string, AbortController>()
+    slots.set(stage.id, controller)
+    active.set(run.id, slots)
 
     function update(apply: (draft: Run, attempt: Attempt) => void, schedule = false) {
       background(async () => {
         const draft = copy(run.id)
         const attempt = draft.progress[stage.id].attempts.at(-1)
-        if (attempt?.number !== number || attempt.status !== 'running') return
+        if (schedule) {
+          slots.delete(stage.id)
+          if (!slots.size) active.delete(run.id)
+        }
+        if (attempt?.number !== number || attempt.status !== 'running') {
+          if (schedule) await pump()
+          return
+        }
         apply(draft, attempt)
         await save(draft)
-        if (schedule) {
-          job.active.delete(stage.id)
-          await pump()
-        }
+        if (schedule) await pump()
       })
     }
 
@@ -153,7 +181,12 @@ export function createRuntime(ports: Ports): Gateway & { close(): Promise<void> 
       update((draft, attempt) => finish(draft, stage, attempt, result), true)
     }
     const timer = setTimeout(() => {
-      settled({ status: 'uncertain', error: '执行超时，已请求取消。请核查外部操作，重试可能导致重复执行' })
+      update((draft, attempt) =>
+        finish(draft, stage, attempt, {
+          status: 'uncertain',
+          error: '执行超时，已请求取消。请核查外部操作，重试可能导致重复执行',
+        }),
+      )
       controller.abort()
     }, run.limits.timeoutMinutes * 60000)
     controller.signal.addEventListener('abort', () => clearTimeout(timer), { once: true })
@@ -168,9 +201,10 @@ export function createRuntime(ports: Ports): Gateway & { close(): Promise<void> 
           limits: run.limits,
         }),
         signal: controller.signal,
-        started: (id) =>
+        started: (id, callLimit) =>
           update((_, attempt) => {
             attempt.engineId = id
+            if (callLimit) attempt.callLimit = callLimit
           }),
         log: (message) =>
           update((_, attempt) => {
@@ -186,12 +220,14 @@ export function createRuntime(ports: Ports): Gateway & { close(): Promise<void> 
     for (const run of state.runs) {
       if (run.status !== 'running' && run.status !== 'queued') release(run)
     }
+    if (metadataUnknown) await reloadMetadata()
     for (const item of [...state.runs].sort((a, b) => a.updatedAt - b.updatedAt)) {
       if (closed) return
       if (item.status !== 'running' && item.status !== 'queued') continue
       const run = copy(item.id)
       if (!jobs.has(run.id)) {
-        if (jobs.size >= state.limits.workflows) continue
+        if (active.has(run.id) || new Set([...jobs.keys(), ...active.keys()]).size >= state.limits.workflows)
+          continue
         try {
           await ports.check(run.sessionId)
           if (closed) return
@@ -202,8 +238,11 @@ export function createRuntime(ports: Ports): Gateway & { close(): Promise<void> 
           continue
         }
       }
-      const slots = run.limits.parallel - jobs.get(run.id)!.active.size
-      for (const stage of ready(run).slice(0, slots)) {
+      const occupied = active.get(run.id)
+      const slots = run.limits.parallel - (occupied?.size ?? 0)
+      for (const stage of ready(run)
+        .filter((s) => !occupied?.has(s.id))
+        .slice(0, slots)) {
         if (closed) return
         const number = begin(run, stage)
         await save(structuredClone(run))
@@ -213,7 +252,22 @@ export function createRuntime(ports: Ports): Gateway & { close(): Promise<void> 
     }
   }
 
+  async function recover(run: Run) {
+    verifyCheckpoints(run)
+    await ports.check(run.sessionId)
+    delete run.reason
+    delete run.needsRecovery
+    record(run, 'resumed')
+    for (const [id, progress] of Object.entries(run.progress)) {
+      if (progress.status === 'completed') {
+        progress.reused = true
+        record(run, 'reused', id)
+      }
+    }
+  }
+
   async function send(action: Action) {
+    if (metadataUnknown && action.type !== 'cancel') await reloadMetadata()
     if ('runId' in action && unreadable.has(action.runId)) await reconcile(action.runId, '重新读取')
     if (action.type === 'configure') {
       const { workflows, parallel, calls, timeoutMinutes, retries, revisions } = action.limits
@@ -225,8 +279,13 @@ export function createRuntime(ports: Ports): Gateway & { close(): Promise<void> 
         timeoutMinutes * 60000 > 2147483647
       )
         throw new Error('请检查并发数、调用上限、重试和修改次数以及超时时间')
-      await ports.saveLimits(action.limits)
-      state.limits = action.limits
+      await writeMetadata(
+        () => ports.saveLimits(action.limits),
+        () => isDeepStrictEqual(state.limits, action.limits),
+        () => {
+          state.limits = action.limits
+        },
+      )
       await pump()
       return {}
     }
@@ -238,8 +297,11 @@ export function createRuntime(ports: Ports): Gateway & { close(): Promise<void> 
         version: (latest(id)?.version ?? 0) + 1,
         createdAt: Date.now(),
       }
-      await ports.saveDefinition(definition)
-      state.definitions.unshift(definition)
+      await writeMetadata(
+        () => ports.saveDefinition(definition),
+        () => isDeepStrictEqual(latest(id), JSON.parse(JSON.stringify(definition))),
+        () => state.definitions.unshift(definition),
+      )
       return { definition: structuredClone(definition) }
     }
     if (action.type === 'request') {
@@ -265,7 +327,7 @@ export function createRuntime(ports: Ports): Gateway & { close(): Promise<void> 
         status: 'pending',
         createdAt: now,
         updatedAt: now,
-        events: [{ at: now, message: '等待执行确认' }],
+        events: [{ at: now, message: eventText('requested', 'zh'), kind: 'requested' }],
         progress: Object.fromEntries(
           definition.stages.map((s) => [s.id, { status: 'pending', attempts: [] }]),
         ),
@@ -277,7 +339,7 @@ export function createRuntime(ports: Ports): Gateway & { close(): Promise<void> 
       if (run.status !== 'pending' || latest(run.definition.id)?.version !== run.definition.version)
         throw new Error('确认已过期，请重新请求执行')
       run.status = 'queued'
-      record(run, '已确认执行')
+      record(run, 'confirmed')
       await save(run)
       await pump()
       return { runId: run.id }
@@ -286,16 +348,7 @@ export function createRuntime(ports: Ports): Gateway & { close(): Promise<void> 
       const run = copy(action.runId)
       if (run.status !== 'paused') throw new Error('当前运行不可恢复')
       try {
-        verifyCheckpoints(run)
-        await ports.check(run.sessionId)
-        delete run.reason
-        record(run, '恢复原运行')
-        for (const [id, progress] of Object.entries(run.progress)) {
-          if (progress.status === 'completed') {
-            progress.reused = true
-            record(run, '复用检查点', id)
-          }
-        }
+        await recover(run)
         refresh(run)
       } catch (error) {
         pause(run, String(error))
@@ -318,7 +371,7 @@ export function createRuntime(ports: Ports): Gateway & { close(): Promise<void> 
         if (progress.status !== 'completed') progress.status = 'cancelled'
       }
       run.status = 'cancelled'
-      record(run, '已取消，已发生的外部操作无法撤销')
+      record(run, 'cancelled')
       await save(run)
       await pump()
       return { runId: run.id }
@@ -339,7 +392,7 @@ export function createRuntime(ports: Ports): Gateway & { close(): Promise<void> 
       const decision = approved ? 'approved' : 'rejected'
       if (attempt.decision === decision && (approved || attempt.feedback === action.feedback?.trim()))
         return { runId: run.id }
-      if (run.status === 'paused' || progress.status !== 'review' || attempt.decision)
+      if (run.needsRecovery || run.status === 'paused' || progress.status !== 'review' || attempt.decision)
         throw new Error('当前产物不可审核')
       if (!approved) {
         if (progress.attempts.filter((a) => a.decision === 'rejected').length >= run.limits.revisions)
@@ -351,7 +404,7 @@ export function createRuntime(ports: Ports): Gateway & { close(): Promise<void> 
       attempt.decidedAt = Date.now()
       progress.status = approved ? 'completed' : 'pending'
       if (approved) attempt.status = 'completed'
-      record(run, approved ? '审核通过' : '驳回并请求修改', action.stage)
+      record(run, approved ? 'approved' : 'rejected', action.stage)
       refresh(run)
       await save(run)
       await pump()
@@ -366,12 +419,16 @@ export function createRuntime(ports: Ports): Gateway & { close(): Promise<void> 
         progress.attempts.at(-1)?.number !== action.attempt
       )
         throw new Error('该阶段尝试已过期或不可重试')
+      if (run.needsRecovery) {
+        if (progress.status !== 'uncertain') throw Error('请先核查结果不明的阶段')
+        await recover(run)
+      }
       if (progress.status === 'uncertain') {
         delete run.reason
-        record(run, '用户核查后允许再次执行', action.stage)
+        record(run, 'verified', action.stage)
       }
       progress.status = 'pending'
-      record(run, '用户请求重试', action.stage)
+      record(run, 'retry', action.stage)
       refresh(run)
       await save(run)
       await pump()
@@ -381,7 +438,11 @@ export function createRuntime(ports: Ports): Gateway & { close(): Promise<void> 
   }
 
   return {
-    read: () => serial(async () => structuredClone(state)),
+    read: () =>
+      serial(async () => {
+        if (metadataUnknown) await reloadMetadata()
+        return structuredClone(state)
+      }),
     send(action) {
       const input = structuredClone(action)
       return serial(() => send(input))

@@ -86,3 +86,13 @@ it('filters featured templates as well as saved versions in the library', async 
   expect(screen.getByText('AI 论文研究助手')).toBeDefined()
   expect(screen.queryByText('产品合规检查')).toBeNull()
 })
+
+it('shows pending reviews ahead of newer requests waiting for confirmation', async () => {
+  const data = demo('zh')
+  data.runs[1].status = 'pending'
+  data.runs[1].updatedAt = Date.now() + 5000
+  const p = props()
+  render(<App {...p} gateway={{ ...p.gateway, read: async () => data }} />)
+  const tasks = await screen.findByRole('region', { name: '需要处理' })
+  expect(tasks.querySelector('button')?.textContent).toContain('待审核')
+})

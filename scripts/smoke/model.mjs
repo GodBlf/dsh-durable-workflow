@@ -2,7 +2,7 @@
 import { createServer } from 'node:http'
 import { once } from 'node:events'
 
-function stream(res, model, text, input) {
+function stream(res, model, text, input, name = 'durable_workflow') {
   function event(type, payload = {}) {
     res.write('event: ' + type + '\ndata: ' + JSON.stringify({ type, ...payload }) + '\n\n')
   }
@@ -20,7 +20,7 @@ function stream(res, model, text, input) {
   event('content_block_start', {
     index: 0,
     content_block: input
-      ? { type: 'tool_use', id: crypto.randomUUID(), name: 'durable_workflow', input: {} }
+      ? { type: 'tool_use', id: crypto.randomUUID(), name, input: {} }
       : { type: 'text', text: '' },
   })
   event('content_block_delta', {
@@ -40,8 +40,10 @@ function stream(res, model, text, input) {
 
 export async function localModel() {
   const tools = []
+  const actions = new Set()
   const calls = []
   const results = []
+  const reports = []
   const held = Promise.withResolvers()
   let nextTool
   const server = createServer(async (req, res) => {
@@ -53,11 +55,27 @@ export async function localModel() {
     if (!available)
       return stream(res, model, latest.includes('REQUEST_RUN') ? 'Workflow parent' : 'Smoke test')
     if (latest.includes('tool_result')) results.push(latest)
+    const workflow = available.find((tool) => tool.name === 'durable_workflow')
+    for (const action of workflow?.input_schema?.properties?.action?.enum ?? []) actions.add(action)
     tools.push(available.filter((tool) => tool.name === 'durable_workflow').length)
     if (latest.includes('REQUEST_') && nextTool) {
       const input = nextTool
       nextTool = null
       return stream(res, model, '', input)
+    }
+    if (available.some((tool) => tool.name === 'structured_output')) {
+      reports.push(latest)
+      return stream(
+        res,
+        model,
+        '',
+        {
+          title: 'Fixture report',
+          markdown: latest.includes('Add table evidence') ? 'See Table 2 [1]' : 'Local observation [1]',
+          sources: [{ label: 'Example', url: 'https://example.org/' }],
+        },
+        'structured_output',
+      )
     }
     if (latest.includes('CHILD_REPORT')) {
       calls.push('report')
@@ -80,8 +98,10 @@ export async function localModel() {
   return {
     origin: 'http://127.0.0.1:' + server.address().port,
     tools,
+    actions,
     calls,
     results,
+    reports,
     release: held.resolve,
     draft() {
       nextTool = {

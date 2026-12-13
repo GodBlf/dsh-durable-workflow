@@ -243,3 +243,11 @@ test('an older rejected attempt shows its own evidence and cannot be mistaken fo
   expect(screen.queryByRole('button', { name: '审核产物' })).toBeNull()
   expect(screen.getByRole('button', { name: '查看最新产物 V2' })).toBeTruthy()
 })
+
+test('timeline uses structured event kinds independently of the stored fallback message', () => {
+  const run = sample()
+  run.events = [{ at: 1000, stage: 'find', kind: 'dispatched', number: 3, message: '早期文案' }]
+  inspect(run, false, 'en')
+  fireEvent.click(screen.getByRole('button', { name: 'Timeline' }))
+  expect(screen.getByText('Dispatched attempt #3')).toBeDefined()
+})

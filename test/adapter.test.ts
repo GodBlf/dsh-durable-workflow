@@ -410,3 +410,25 @@ test('losing the result of a started child requires reconciliation even with aut
   expect(dsh.starts).toHaveLength(1)
   await session.close()
 })
+
+test('a lower PTC ceiling reported before publication is respected and saved with the actual attempt', async () => {
+  const dsh = services()
+  const start = dsh.engine.start
+  dsh.engine.start = (input) => {
+    if ((input as typeof input & { maxTotalAgents: number }).maxTotalAgents > 3)
+      throw Object.assign(Error('workflow maxTotalAgents 10 exceeds the engine ceiling 3'), {
+        code: 'INVALID_ARGUMENT',
+      })
+    return start(input)
+  }
+  const app = await host(storageDomain(), dsh)
+  const saved = await app.tool({ action: 'save', draft })
+  const { runId } = await app.tool({ action: 'request', ...saved })
+  await app.web('send', { type: 'confirm', runId })
+  await dsh.jobs[0].done
+  expect(dsh.starts).toMatchObject([{ maxTotalAgents: 3 }])
+  const [run] = (await app.read()).runs
+  expect(run.status).toBe('review')
+  expect(run.progress.source.attempts).toMatchObject([{ callLimit: 3 }])
+  await app.close()
+})

@@ -1,3 +1,4 @@
+import { artifactVersions, type ArtifactRef } from '../model'
 import { init, use } from 'echarts/core'
 import { BarChart } from 'echarts/charts'
 import { GridComponent } from 'echarts/components'
@@ -39,7 +40,7 @@ export function Artifact(props: Props) {
 function Reader({ run, stageId, offline, send, lang, dark, onBack }: Props) {
   const t = (zh: string, en: string) => (lang === 'zh' ? zh : en)
   const progress = run.progress[stageId]
-  const versions = progress?.attempts.filter((a) => a.output !== undefined) ?? []
+  const versions = artifactVersions(progress?.attempts ?? [])
   const [snapshot, setSnapshot] = useState(() => versions.at(-1))
   const reader = useRef<HTMLElement>(null)
   const [full, setFull] = useState(false)
@@ -89,6 +90,7 @@ function Reader({ run, stageId, offline, send, lang, dark, onBack }: Props) {
   const reviewable =
     latest &&
     !offline &&
+    !run.needsRecovery &&
     progress.status === 'review' &&
     current.digest &&
     !current.decision &&
@@ -106,7 +108,9 @@ function Reader({ run, stageId, offline, send, lang, dark, onBack }: Props) {
     }
   }
 
-  const target = { runId: run.id, stage: stageId, attempt: current.number, digest: current.digest }
+  const target: ArtifactRef | undefined = current.digest
+    ? { runId: run.id, stage: stageId, attempt: current.number, digest: current.digest }
+    : undefined
   return (
     <section ref={reader} className={s.reader} data-full={full}>
       <header className={s.toolbar}>
@@ -193,7 +197,7 @@ function Reader({ run, stageId, offline, send, lang, dark, onBack }: Props) {
           {error}
         </div>
       )}
-      {reviewable && !full && (
+      {reviewable && target && !full && (
         <footer className={s.review}>
           {mode === 'review' ? (
             <>

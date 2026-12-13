@@ -8,7 +8,7 @@ export interface Execution {
   args: Data
   limits: Limits
   signal: AbortSignal
-  started(engineId: string): void
+  started(engineId: string, callLimit?: number): void
   log(message: string): void
 }
 

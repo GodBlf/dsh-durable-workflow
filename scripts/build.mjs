@@ -1,4 +1,4 @@
-import { build } from 'esbuild'
+import { build, transform } from 'esbuild'
 import { mkdir, writeFile } from 'node:fs/promises'
 import { readFileSync } from 'node:fs'
 const manifest = JSON.parse(readFileSync('package.json', 'utf8'))
@@ -12,24 +12,57 @@ await build({
   bundle: true,
 })
 if (!process.argv.includes('--host-only')) {
-  // A dsh Client is a lazy module-table factory. Share React with the renderer.
-  const result = await build({
-    entryPoints: ['src/client.tsx'],
-    outfile: 'dist/client.js',
-    write: false,
-    format: 'cjs',
-    platform: 'browser',
-    target: 'es2022',
-    minify: true,
-    bundle: true,
-    define: { 'process.env.NODE_ENV': '"production"' },
-    external: ['react', 'react-dom'],
-  })
-  const asset = (ext) => result.outputFiles.find((x) => x.path.endsWith(ext))?.text || ''
-  const code = asset('.js').replaceAll('__DW_STYLE_TEXT__', () => JSON.stringify(asset('.css')))
-  if (code === asset('.js')) throw Error('Client stylesheet marker missing')
-  await writeFile(
-    'dist/client.js',
-    `window.__ModuleLoader__.load({id:${JSON.stringify(manifest.name)},factory(require){const module={exports:{}};\n${code}\nreturn module.exports}});\n`,
+  // Keep CSS module names stable across independent chunks. Minify the JS
+  // separately so two panels don't accidentally share a short CSS class.
+  const buildEntry = async (entry, chunk) => {
+    const result = await build({
+      entryPoints: [entry],
+      outfile: 'dist/' + chunk,
+      write: false,
+      format: 'cjs',
+      platform: 'browser',
+      target: 'es2022',
+      bundle: true,
+      define: { 'process.env.NODE_ENV': '"production"', __loadPanel: '__dshLoadPanel' },
+      plugins: [
+        {
+          name: 'host-only-imports',
+          setup(b) {
+            // The fallback imports only exist in the standalone preview.
+            b.onResolve({ filter: /^\.\/(Editor|Artifact|RunView)$/ }, (args) =>
+              args.kind === 'dynamic-import' ? { path: args.path, external: true } : undefined,
+            )
+          },
+        },
+      ],
+      external: ['react', 'react-dom'],
+    })
+    const asset = (ext) => result.outputFiles.find((file) => file.path.endsWith(ext))?.text || ''
+    const { code } = await transform(asset('.js'), {
+      loader: 'js',
+      minify: true,
+      target: 'es2022',
+      legalComments: 'eof',
+    })
+    return { chunk, code, css: asset('.css') }
+  }
+  const main = await buildEntry('src/client.tsx', 'client.js')
+  const panels = await Promise.all(
+    ['Editor', 'Artifact', 'RunView'].map((name) =>
+      buildEntry('src/ui/' + name + '.tsx', 'client.' + name.toLowerCase() + '.js'),
+    ),
   )
+  const css = Array.from(new Set([main, ...panels].map((entry) => entry.css))).join('\n')
+  if (!main.code.includes('__DW_STYLE_TEXT__')) throw Error('Client stylesheet marker missing')
+  main.code = main.code.replaceAll('__DW_STYLE_TEXT__', () => JSON.stringify(css))
+  for (const entry of [main, ...panels]) {
+    const registration = JSON.stringify({
+      id: manifest.name,
+      chunk: entry === main ? undefined : entry.chunk,
+    }).slice(0, -1)
+    await writeFile(
+      'dist/' + entry.chunk,
+      `window.__ModuleLoader__.load(${registration},factory(require){const module={exports:{}};const __dshLoadPanel=file=>require.async(file);\n${entry.code}\nreturn module.exports}});\n`,
+    )
+  }
 }

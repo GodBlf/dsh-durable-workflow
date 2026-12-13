@@ -87,15 +87,19 @@ export async function install(origin) {
       })
       return this.open()
     },
-    async open() {
-      const page = await browser.newPage({ locale: 'en-US', viewport: { width: 1440, height: 900 } })
+    async open(options = {}) {
+      const page = await browser.newPage({
+        locale: 'en-US',
+        viewport: { width: 1440, height: 900 },
+        ...options,
+      })
       page.setDefaultTimeout(12000)
       page.on('pageerror', (error) => console.error(error.message))
       page.on('console', (message) => {
         if (message.text().includes('slot entry crashed')) console.error(message.text().slice(0, 500))
       })
       await page.goto(url)
-      await page.getByRole('button', { name: 'Plugins', exact: true }).waitFor()
+      await page.getByRole('button', { name: /^(Plugins|插件)$/ }).waitFor()
       return page
     },
     stop,

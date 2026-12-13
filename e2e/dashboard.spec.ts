@@ -14,6 +14,7 @@ for (const [width, height] of [
       const errors: string[] = []
       page.on('pageerror', (err) => errors.push(err.message))
       await page.setViewportSize({ width, height })
+      await page.context().setOffline(true)
       await page.goto(preview + '?lang=' + lang + (width === 1920 ? '&dark=1' : ''))
       const snap = async (name: string) => {
         await page.evaluate(() => document.fonts.ready)
@@ -36,6 +37,11 @@ for (const [width, height] of [
       await click(zh ? '查看产物' : 'View artifact')
       await expect(page.getByRole('button', { name: zh ? '全屏阅读' : 'Full screen' })).toBeVisible()
       await snap('report')
+      await click(zh ? '各项目引用的官方资料' : 'Official references by project')
+      const figure = page.getByRole('figure')
+      await expect(figure).toBeInViewport()
+      await expect(figure.locator('svg')).toBeVisible()
+      await snap('chart')
       await click(zh ? '工作台' : 'Overview')
       await page
         .getByText(zh ? 'AI 论文研究助手' : 'AI paper assistant', { exact: true })

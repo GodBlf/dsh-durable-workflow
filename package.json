@@ -17,6 +17,7 @@
   "files": [
     "dist/host.js",
     "dist/client.js",
+    "dist/client.*.js",
     "icon.svg",
     "locale",
     "cordis.patch.yml",
