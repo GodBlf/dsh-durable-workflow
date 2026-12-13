@@ -6,13 +6,25 @@
 
 ![开源项目调研的三个分支已完成，汇总等待人工审核，交付仍被阻塞。离线演示截图](docs/media/run.png)
 
-[答辩路线](docs/presentation.md) · [架构与脚本约定](docs/architecture.md) · [验收记录与截图](docs/testing.md) · [规格](.scratch/durable-workflow/spec.md)
+[快速预览](#先看效果) · [安装](#安装到-dsh-web) · [架构与脚本约定](docs/architecture.md) · [验收记录](docs/testing.md) · [演示路线](docs/presentation.md) · [规格](.scratch/durable-workflow/spec.md)
+
+## 界面截图
+
+| 在 dsh Web 中编排脚本 | 对照反馈审核新版本 |
+| --- | --- |
+| [![深色主题下的脚本编辑器、阶段依赖图与输入参数](docs/media/host-zh-editor.png)](docs/media/host-zh-editor.png) | [![论文简报的驳回意见、V1 与 V2 对照](docs/media/compare.png)](docs/media/compare.png) |
+| **核对图表与引用来源** | **重启后查看可复用的检查点** |
+| [![报告中的引用数量和六条来源链接](docs/media/chart.png)](docs/media/chart.png) | [![dsh 重启后保留已批准的输入和待审报告](docs/media/host-restored.png)](docs/media/host-restored.png) |
+
+点击截图可查看原图。编辑器和重启恢复画面来自安装后的 dsh Web，恢复测试使用本机模拟模型回复。调研、论文和图表展示的是离线示例。
 
 ## 先看效果
 
-已有交付文件时，直接用浏览器打开 `dist/preview.html`。从源码生成只需执行以下命令。
+从源码生成单文件演示，无需先安装 dsh。已有演示文件时，直接用浏览器打开 `dist/preview.html`。
 
 ```sh
+git clone https://github.com/GodBlf/dsh-durable-workflow.git
+cd dsh-durable-workflow
 npm ci
 npm run preview
 open dist/preview.html
