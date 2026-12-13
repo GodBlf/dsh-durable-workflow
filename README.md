@@ -2,7 +2,9 @@
 
 **让多智能体脚本在重启后接着跑，让审核决定只对看过的版本生效。**
 
-一个独立安装的 DeepSeek Harness Web 插件。设计源自 [DeerFlow #6837](https://github.com/bytedance/deer-flow/issues/6837)，使用 dsh 原生工作流引擎执行 JavaScript。三个调研阶段可以并行跑，汇总报告留给你审核。单个分支失败时，只需重试该分支。
+这是一个可独立安装的 DeepSeek Harness Web 插件，使用 dsh 原生工作流引擎执行 JavaScript。三个调研阶段可以并行跑，汇总报告留给你审核。单个分支失败时，只需重试该分支。
+
+插件的设计源自我在 DeerFlow 中已合并的四个 PR，分别实现了[后台脚本执行 #6858](https://github.com/bytedance/deer-flow/pull/6858)、[版本管理与人工审核 #6920](https://github.com/bytedance/deer-flow/pull/6920)、[重启恢复 #7075](https://github.com/bytedance/deer-flow/pull/7075) 和[跨网关接管 #7138](https://github.com/bytedance/deer-flow/pull/7138)。最初的需求讨论见 [DeerFlow Issue #6837](https://github.com/bytedance/deer-flow/issues/6837)。
 
 ![开源项目调研的三个分支已完成，汇总等待人工审核，交付仍被阻塞。离线演示截图](docs/media/run.png)
 
